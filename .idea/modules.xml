@@ -5,7 +5,6 @@
       <module fileurl="file://$PROJECT_DIR$/old_system/HotelHub_Starter/HotelHub_Starter.iml" filepath="$PROJECT_DIR$/old_system/HotelHub_Starter/HotelHub_Starter.iml" />
       <module fileurl="file://$PROJECT_DIR$/.idea/hotelhub-system.iml" filepath="$PROJECT_DIR$/.idea/hotelhub-system.iml" />
       <module fileurl="file://$PROJECT_DIR$/old_system/HotelHub_Starter/payment-sdk/payment-sdk.iml" filepath="$PROJECT_DIR$/old_system/HotelHub_Starter/payment-sdk/payment-sdk.iml" />
-      <module fileurl="file://$PROJECT_DIR$/old_system/HotelHub_Starter/statepattern/statepattern.iml" filepath="$PROJECT_DIR$/old_system/HotelHub_Starter/statepattern/statepattern.iml" />
     </modules>
   </component>
 </project>

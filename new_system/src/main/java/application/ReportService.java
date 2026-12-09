@@ -45,28 +45,28 @@ public class ReportService {
     public MonthlyReport generate(YearMonth month) {
         long booked = 0;
         Money revenue = Money.ofFinal(BigDecimal.ZERO);
+        Money refunds = Money.ofFinal(BigDecimal.ZERO);
 
         for (Booking b : bookings.all()) {
             if (OCCUPYING.contains(b.status())) {
                 booked += b.stay().nightsIn(month);
             }
 
-            // Revenue = money kept (paid - refunded) for payments
-            // received in this month.
+            // Revenue is assigned to the month of check-in.
+            if (!YearMonth.from(b.stay().checkIn()).equals(month)) {
+                continue;
+            }
+            if (OCCUPYING.contains(b.status())) {
+                revenue = revenue.add(b.total());
+            }
             if (b.payment().isPresent()) {
-                PaymentRecord p = b.payment().get();
-                YearMonth paidMonth =
-                        YearMonth.from(p.paidAt().atZone(clock.getZone()));
-
-                if (paidMonth.equals(month)) {
-                    revenue = revenue.add(p.paid().subtract(p.refunded()));
-                }
+                refunds = refunds.add(b.payment().get().refunded());
             }
         }
 
         long total = (long) rooms.all().size() * month.lengthOfMonth();
 
-        return new MonthlyReport(month, booked, total, revenue);
+        return new MonthlyReport(month, booked, total, revenue.subtract(refunds));
     }
 
     public void publish(MonthlyReport report, Path file) {

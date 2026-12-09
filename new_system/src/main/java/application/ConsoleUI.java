@@ -4,55 +4,69 @@ import java.io.PrintStream;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Scanner;
 
-public final class ConsoleUI {
+public class ConsoleUI {
+
+    // What runs when the user picks a menu option.
+    // Receives the typed fields, returns the text to print.
     @FunctionalInterface
     public interface Action {
         String run(Map<String, String> fields);
     }
 
-    private record Field(String key, String prompt) {}
+    private record Option(String key, String label, List<Field> fields) {
+    }
 
-    private record Option(String key, String label, List<Field> fields) {}
+    private record Field(String key, String prompt) {
+    }
 
-    private static final Field BOOKING_ID = new Field("bookingId", "Booking ID");
+    private static final Field BOOKING_ID =
+            new Field("bookingId", "Booking id");
 
     private static final List<Option> RECEPTIONIST = List.of(
-            option("rooms.list", "List rooms"),
-            option("booking.create", "Create booking",
+            new Option("create", "Create booking", List.of(
                     new Field("name", "Guest name"),
-                    new Field("email", "Guest email"),
+                    new Field("email", "Email"),
                     new Field("phone", "Phone (optional)"),
-                    new Field("membership", "Membership (REGULAR, SILVER, GOLD)"),
-                    new Field("roomNumber", "Room number"),
-                    new Field("checkIn", "Check-in (YYYY-MM-DD)"),
-                    new Field("checkOut", "Check-out (YYYY-MM-DD)"),
-                    new Field("extras", "Extras (comma-separated EXTRA_BED, AIRPORT_PICKUP, LATE_CHECKOUT, or blank)"),
-                    new Field("requests", "Special requests (optional)")),
-            option("booking.view", "View booking", BOOKING_ID),
-            option("booking.pay", "Pay booking", BOOKING_ID),
-            option("booking.checkIn", "Check in", BOOKING_ID),
-            option("booking.checkOut", "Check out", BOOKING_ID),
-            option("booking.cancel", "Cancel booking", BOOKING_ID),
-            option("booking.noShow", "Mark no-show", BOOKING_ID),
-            option("history.undo", "Undo"),
-            option("history.redo", "Redo")
+                    new Field("membership", "Membership REGULAR/SILVER/GOLD"),
+                    new Field("room", "Room number"),
+                    new Field("checkIn", "Check-in (yyyy-MM-dd)"),
+                    new Field("checkOut", "Check-out (yyyy-MM-dd)"),
+                    new Field("extras",
+                            "Extras, comma separated (EXTRA_BED,AIRPORT_PICKUP,LATE_CHECKOUT)"),
+                    new Field("requests", "Special requests (optional)")
+            )),
+            new Option("pay", "Pay booking", List.of(BOOKING_ID)),
+            new Option("checkin", "Check in", List.of(BOOKING_ID)),
+            new Option("checkout", "Check out", List.of(BOOKING_ID)),
+            new Option("cancel", "Cancel booking", List.of(BOOKING_ID)),
+            new Option("noshow", "Mark no-show", List.of(BOOKING_ID)),
+            new Option("undo", "Undo last action", List.of()),
+            new Option("redo", "Redo", List.of()),
+            new Option("list", "List bookings", List.of()),
+            new Option("gateway", "Switch payment provider", List.of(
+                    new Field("provider", "Provider PAYFAST/GLOBALPAY")
+            ))
     );
 
     private static final List<Option> HOUSEKEEPING = List.of(
-            option("tasks.list", "List cleaning tasks"),
-            option("tasks.clean", "Complete cleaning", new Field("taskId", "Task ID"))
+            new Option("tasks", "List cleaning tasks", List.of()),
+            new Option("clean", "Mark room clean", List.of(
+                    new Field("taskId", "Task id")
+            ))
     );
 
     private static final List<Option> MANAGER = List.of(
-            option("pricing.switch", "Change pricing policy",
-                    new Field("policy", "Policy (STANDARD or RAMADAN)")),
-            option("payment.switch", "Change payment provider",
-                    new Field("provider", "Provider (PAYFAST or GLOBALPAY)")),
-            option("report.monthly", "Generate and export monthly report",
-                    new Field("month", "Report month (YYYY-MM)"),
-                    new Field("file", "Text file path (optional)"))
+            new Option("report", "Monthly report", List.of(
+                    new Field("month", "Month (yyyy-MM)"),
+                    new Field("file", "Output file (optional)")
+            )),
+            new Option("policy", "Change pricing policy", List.of(
+                    new Field("policy", "Policy STANDARD/RAMADAN")
+            )),
+            new Option("audit", "Show audit log", List.of())
     );
 
     private final Scanner in;
@@ -60,104 +74,94 @@ public final class ConsoleUI {
     private final Map<String, Action> actions;
     private final Runnable acceptance;
 
-    public ConsoleUI(Scanner in, PrintStream out, Map<String, Action> actions, Runnable acceptance) {
-        this.in = in;
-        this.out = out;
+    public ConsoleUI(
+            Scanner in,
+            PrintStream out,
+            Map<String, Action> actions,
+            Runnable acceptance
+    ) {
+        this.in = Objects.requireNonNull(in);
+        this.out = Objects.requireNonNull(out);
         this.actions = Map.copyOf(actions);
-        this.acceptance = acceptance;
+        this.acceptance = Objects.requireNonNull(acceptance);
     }
 
     public void run() {
         while (true) {
-            out.println("\nHotelHub");
-            out.println("1. Receptionist");
-            out.println("2. Housekeeping");
-            out.println("3. Manager");
-            out.println("4. Run acceptance scenarios");
-            out.println("0. Exit");
+            out.println();
+            out.println("=== HotelHub ===");
+            out.println("1) Receptionist");
+            out.println("2) Housekeeping");
+            out.println("3) Manager");
+            out.println("4) Run acceptance scenarios");
+            out.println("0) Exit");
 
-            switch (readChoice(4)) {
-                case 1 -> roleMenu("Receptionist", RECEPTIONIST);
-                case 2 -> roleMenu("Housekeeping", HOUSEKEEPING);
-                case 3 -> roleMenu("Manager", MANAGER);
-                case 4 -> acceptance.run();
-                case 0, -1 -> {
-                    return;
-                }
+            String choice = read("Choose");
+            if (choice == null || choice.equals("0")) {
+                out.println("Goodbye.");
+                return;
+            }
+
+            switch (choice) {
+                case "1": roleMenu("Receptionist", RECEPTIONIST); break;
+                case "2": roleMenu("Housekeeping", HOUSEKEEPING); break;
+                case "3": roleMenu("Manager", MANAGER); break;
+                case "4": acceptance.run(); break;
+                default: out.println("Unknown choice.");
             }
         }
     }
 
     private void roleMenu(String title, List<Option> options) {
         while (true) {
-            out.println("\n" + title);
+            out.println();
+            out.println("--- " + title + " ---");
             for (int i = 0; i < options.size(); i++) {
-                out.printf("%d. %s%n", i + 1, options.get(i).label());
+                out.println((i + 1) + ") " + options.get(i).label());
             }
-            out.println("0. Back");
+            out.println("0) Back");
 
-            int selection = readChoice(options.size());
-            if (selection <= 0) {
+            String choice = read("Choose");
+            if (choice == null || choice.equals("0")) {
                 return;
             }
-            runOption(options.get(selection - 1));
+
+            try {
+                int index = Integer.parseInt(choice) - 1;
+                runOption(options.get(index));
+            } catch (NumberFormatException | IndexOutOfBoundsException e) {
+                out.println("Unknown choice.");
+            }
         }
     }
 
     private void runOption(Option option) {
-        Action action = actions.get(option.key());
-        if (action == null) {
-            out.println(option.label() + " is awaiting service connection.");
-            return;
-        }
+        Map<String, String> values = new LinkedHashMap<>();
 
-        Map<String, String> fields = new LinkedHashMap<>();
         for (Field field : option.fields()) {
-            String value = readLine(field.prompt());
+            String value = read(field.prompt());
             if (value == null) {
                 return;
             }
-            fields.put(field.key(), value);
+            values.put(field.key(), value);
+        }
+
+        Action action = actions.get(option.key());
+        if (action == null) {
+            out.println("This option is not available yet.");
+            return;
         }
 
         try {
-            String message = action.run(Map.copyOf(fields));
-            if (message != null && !message.isBlank()) {
-                out.println(message);
-            }
-        } catch (RuntimeException error) {
-            String message = error.getMessage();
-            out.println(message == null || message.isBlank()
-                    ? "The action could not be completed."
-                    : "Action failed: " + message);
+            out.println(action.run(values));
+        } catch (RuntimeException e) {
+            out.println("Error: " + e.getMessage());
         }
     }
 
-    private int readChoice(int highestChoice) {
-        while (true) {
-            String input = readLine("Choose an option");
-            if (input == null) {
-                return -1;
-            }
-            try {
-                int choice = Integer.parseInt(input);
-                if (choice >= 0 && choice <= highestChoice) {
-                    return choice;
-                }
-            } catch (NumberFormatException ignored) {
-                // The prompt below also covers an out-of-range number.
-            }
-            out.printf("Enter a number from 0 to %d.%n", highestChoice);
-        }
-    }
-
-    private String readLine(String prompt) {
+    // Returns null when input has ended.
+    private String read(String prompt) {
         out.print(prompt + ": ");
-        out.flush();
-        return in.hasNextLine() ? in.nextLine().strip() : null;
-    }
-
-    private static Option option(String key, String label, Field... fields) {
-        return new Option(key, label, List.of(fields));
+        return in.hasNextLine() ? in.nextLine().trim() : null;
     }
 }

@@ -168,6 +168,17 @@ public class BookingService {
         Booking b = verifyUnchanged(before.bookingId(), expectedAfter);
         BookingStatus current = b.status();
 
+        // U3: money already went back to the guest -> cannot undo.
+        if (b.payment().isPresent()
+                && b.payment().get().refunded().amount().signum() > 0) {
+            PaymentRecord p = b.payment().get();
+            throw new InvalidStateTransitionException(
+                    "Cannot undo: a refund of " + p.refunded()
+                            + " was already paid to the guest through " + p.provider()
+                            + ". A refunded cancellation cannot be undone."
+            );
+        }
+
         // The dates were freed by the cancel; someone may have taken them.
         if (!b.room().canReserve()
                 || !bookings.isAvailable(b.room().number(), b.stay(), b.id())) {
@@ -175,17 +186,6 @@ public class BookingService {
                     "Room " + b.room().number()
                             + " was booked again; cannot undo the cancellation."
             );
-        }
-
-        // If money was refunded, collect it again through the same provider.
-        if (before.payment().isPresent() && b.payment().isPresent()) {
-            Money refundedNow = b.payment().get().refunded();
-            Money refundedBefore = before.payment().get().refunded();
-            Money difference = refundedNow.subtract(refundedBefore);
-
-            if (difference.amount().signum() > 0) {
-                before.payment().get().provider().charge(difference, b.id());
-            }
         }
 
         b.restore(before);
@@ -213,8 +213,15 @@ public class BookingService {
         b.transition(new ConfirmedState());
     }
 
-    // CONFIRMED -> CHECKED_IN
+    // CONFIRMED -> CHECKED_IN (only on the check-in date)
     void arrive(Booking b) {
+        LocalDate today = LocalDate.now(clock);
+        if (!today.equals(b.stay().checkIn())) {
+            throw new ValidationException(
+                    "Check-in is only allowed on " + b.stay().checkIn()
+                            + " (today is " + today + ")."
+            );
+        }
         b.room().occupy();
         b.transition(new CheckedInState());
     }

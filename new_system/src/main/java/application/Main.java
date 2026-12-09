@@ -16,9 +16,12 @@ import domain.DateRange;
 import domain.Email;
 import domain.ExtraKind;
 import domain.Guest;
+import domain.HousekeepingTask;
 import domain.MembershipLevel;
 import domain.MonthlyReport;
 import domain.RoomStatus;
+import errors.InvalidStateTransitionException;
+import errors.PaymentException;
 import errors.ValidationException;
 import events.AuditListener;
 import events.BookingEventBus;
@@ -38,6 +41,7 @@ import pricing.ExtraBedDecorator;
 import pricing.GoldRefundPolicy;
 import pricing.LateCheckoutDecorator;
 import pricing.PriceCalculator;
+import pricing.PricingPolicy;
 import pricing.PricingService;
 import pricing.RamadanOfferPolicy;
 import pricing.RefundPolicy;
@@ -51,12 +55,12 @@ import room.RoomLoader;
 import room.SingleRoomCreator;
 import room.SuiteRoomCreator;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
@@ -116,8 +120,8 @@ public final class Main {
         final AuditListener audit = new AuditListener();
 
         final PricingService pricing;
-        final PaymentGateway payFast;
-        final PaymentGateway globalPay;
+        final Map<String, PricingPolicy> policies;
+        final Map<String, PaymentGateway> gateways;
 
         final BookingService bookingService;
         final HousekeepingService housekeeping;
@@ -133,18 +137,28 @@ public final class Main {
                     ExtraKind.AIRPORT_PICKUP, AirportPickupDecorator::new,
                     ExtraKind.LATE_CHECKOUT, LateCheckoutDecorator::new
             );
+
+            // Strategy: pricing policies the manager can switch between
+            this.policies = Map.of(
+                    "STANDARD", new StandardPricingPolicy(),
+                    "RAMADAN", new RamadanOfferPolicy()
+            );
             this.pricing = new PricingService(
-                    new StandardPricingPolicy(),
+                    policies.get("STANDARD"),
                     new RoomChargeCalculator(),
                     decorators
             );
 
             // Adapter: two providers behind one PaymentGateway interface
-            this.payFast = new PayFastAdapter(
+            PaymentGateway payFast = new PayFastAdapter(
                     new PayFastClient(), "merchant-key", "JOD", clock
             );
-            this.globalPay = new GlobalPayAdapter(
+            PaymentGateway globalPay = new GlobalPayAdapter(
                     new GlobalPayGateway(), "api-token", "JOD", clock
+            );
+            this.gateways = Map.of(
+                    "PAYFAST", payFast,
+                    "GLOBALPAY", globalPay
             );
 
             // Strategy: refund policy per membership level
@@ -247,8 +261,7 @@ public final class Main {
             UUID id = uuid(value(f, "bookingId"));
             app.history.execute(new CancelBookingCommand(service, id));
             Booking b = app.bookings.find(id).orElseThrow();
-            return "Cancelled. Refunded: " + b.payment()
-                    .map(p -> p.refunded().toString()).orElse("0.00");
+            return "Cancelled. Refunded: " + refunded(b);
         });
 
         a.put("noshow", f -> {
@@ -274,15 +287,16 @@ public final class Main {
                 .collect(Collectors.joining(System.lineSeparator())));
 
         a.put("gateway", f -> {
-            String provider = value(f, "provider").toUpperCase();
-            if (provider.equals("PAYFAST")) {
-                service.useGateway(app.payFast);
-            } else if (provider.equals("GLOBALPAY")) {
-                service.useGateway(app.globalPay);
-            } else {
-                throw new ValidationException("Unknown provider: " + provider);
+            String name = value(f, "provider").toUpperCase();
+            PaymentGateway gateway = app.gateways.get(name);
+            if (gateway == null) {
+                throw new ValidationException(
+                        "Unknown provider: " + name
+                                + ". Choose one of " + app.gateways.keySet()
+                );
             }
-            return "Payment provider is now " + provider;
+            service.useGateway(gateway);
+            return "Payment provider is now " + name;
         });
 
         // ---------- Housekeeping ----------
@@ -315,15 +329,16 @@ public final class Main {
         });
 
         a.put("policy", f -> {
-            String policy = value(f, "policy").toUpperCase();
-            if (policy.equals("STANDARD")) {
-                app.pricing.usePolicy(new StandardPricingPolicy());
-            } else if (policy.equals("RAMADAN")) {
-                app.pricing.usePolicy(new RamadanOfferPolicy());
-            } else {
-                throw new ValidationException("Unknown policy: " + policy);
+            String name = value(f, "policy").toUpperCase();
+            PricingPolicy policy = app.policies.get(name);
+            if (policy == null) {
+                throw new ValidationException(
+                        "Unknown policy: " + name
+                                + ". Choose one of " + app.policies.keySet()
+                );
             }
-            return "Pricing policy is now " + policy;
+            app.pricing.usePolicy(policy);
+            return "Pricing policy is now " + name;
         });
 
         a.put("audit", f -> app.audit.entries().isEmpty()
@@ -334,110 +349,282 @@ public final class Main {
     }
 
     // =====================================================================
-    // Acceptance checks (each one runs on a fresh, silent system)
+    // Acceptance checks: Appendix A (each runs on a fresh system)
     // =====================================================================
-
-    private static final Clock TEST_CLOCK = Clock.fixed(
-            Instant.parse("2026-01-10T09:00:00Z"), ZoneOffset.UTC
-    );
-    private static final LocalDate DAY_1 = LocalDate.of(2026, 1, 10);
-    private static final LocalDate DAY_4 = LocalDate.of(2026, 1, 13);
 
     private static Map<String, Supplier<Outcome>> checks() {
         Map<String, Supplier<Outcome>> c = new LinkedHashMap<>();
+        MembershipLevel REG = MembershipLevel.REGULAR;
+        MembershipLevel SIL = MembershipLevel.SILVER;
 
-        c.put("A1", () -> {
-            Wiring w = testSystem();
-            UUID id = book(w, 101);
-            w.bookingService.pay(id);
-            BookingStatus s = status(w, id);
-            return new Outcome(s.toString(), s == BookingStatus.CONFIRMED);
+        // ---------- Pricing ----------
+        c.put("P1", () -> is(book(sys("2026-03-01"), REG, 101,
+                "2026-03-10", "2026-03-13").total().toString(), "174.00"));
+
+        c.put("P2", () -> is(book(sys("2026-11-01"), SIL, 201,
+                "2026-11-05", "2026-11-07", ExtraKind.EXTRA_BED)
+                .total().toString(), "231.42"));
+
+        c.put("P3", () -> is(p3(sys("2026-06-01")).total().toString(), "1702.56"));
+
+        c.put("P4", () -> {
+            Wiring w = sys("2026-02-01");
+            w.pricing.usePolicy(w.policies.get("RAMADAN"));
+            return is(book(w, REG, 201, "2026-02-15", "2026-02-18")
+                    .total().toString(), "266.22");
         });
 
-        c.put("A2", () -> {
-            Wiring w = testSystem();
-            book(w, 101);
-            return expectError(() -> book(w, 101), "RoomNotAvailableException");
+        c.put("P5", () -> {
+            Wiring w = sys("2026-11-01");
+            Booking p2 = book(w, SIL, 201, "2026-11-05", "2026-11-07",
+                    ExtraKind.EXTRA_BED);
+            w.pricing.usePolicy(w.policies.get("RAMADAN"));
+            String total = w.bookings.find(p2.id()).orElseThrow().total().toString();
+            return new Outcome(total + " (unchanged)", total.equals("231.42"));
         });
 
-        c.put("A3", () -> expectError(
-                () -> book(testSystem(), 302), "RoomNotAvailableException"));
-
-        c.put("A4", () -> {
-            Wiring w = testSystem();
-            UUID id = book(w, 101);
-            return expectError(
-                    () -> w.bookingService.checkIn(id),
-                    "InvalidStateTransitionException"
-            );
+        // ---------- Payments ----------
+        c.put("Y1", () -> {
+            Wiring w = sys("2026-03-01");
+            w.bookingService.useGateway(w.gateways.get("PAYFAST"));
+            Booking b = book(w, REG, 101, "2026-03-10", "2026-03-13");
+            w.bookingService.pay(b.id());
+            return is(b.status().toString(), "CONFIRMED");
         });
 
-        c.put("A5", () -> {
-            Wiring w = testSystem();
-            UUID id = book(w, 101);
-            w.bookingService.pay(id);
-            w.history.execute(new CheckInCommand(w.bookingService, id));
-            w.history.execute(new CheckOutCommand(w.bookingService, id));
-            RoomStatus room = w.rooms.find(101).orElseThrow().status();
-            long open = w.housekeeping.listTasks().stream()
-                    .filter(t -> !t.completed()).count();
+        c.put("Y2", () -> {
+            Wiring w = sys("2026-10-01");
+            Booking b = book(w, REG, 301, "2026-11-01", "2026-11-21");
+            w.bookingService.useGateway(w.gateways.get("GLOBALPAY"));
+            try {
+                w.bookingService.pay(b.id());
+                return new Outcome("paid (should be declined)", false);
+            } catch (PaymentException e) {
+                return new Outcome("Declined, " + b.status() + ": " + e.getMessage(),
+                        b.status() == BookingStatus.PENDING);
+            }
+        });
+
+        c.put("Y3", () -> {
+            Wiring w = sys("2026-10-01");
+            Booking b = book(w, REG, 301, "2026-11-01", "2026-11-21");
+            w.bookingService.useGateway(w.gateways.get("GLOBALPAY"));
+            try {
+                w.bookingService.pay(b.id());
+            } catch (PaymentException ignored) {
+                // expected: over the GlobalPay limit
+            }
+            w.bookingService.useGateway(w.gateways.get("PAYFAST"));
+            w.bookingService.pay(b.id());
+            return is(b.status().toString(), "CONFIRMED");
+        });
+
+        // ---------- Refunds (P1 paid, check-in 10 March) ----------
+        c.put("R1", () -> is(cancelP1On("2026-03-01"), "174.00"));
+        c.put("R2", () -> is(cancelP1On("2026-03-06"), "87.00"));
+        c.put("R3", () -> is(cancelP1On("2026-03-09"), "0.00"));
+
+        c.put("R4", () -> {
+            Wiring w = sys("2026-06-30");
+            Booking b = p3(w);
+            w.bookingService.pay(b.id());
+            w.history.execute(new CancelBookingCommand(w.bookingService, b.id()));
+            return is(refunded(b), "1702.56");
+        });
+
+        c.put("R5", () -> {
+            Wiring w = sys("2026-03-01");
+            Booking b = book(w, REG, 101, "2026-03-10", "2026-03-13");
+            w.history.execute(new CancelBookingCommand(w.bookingService, b.id()));
+            return new Outcome(b.status() + ", refund " + refunded(b),
+                    b.status() == BookingStatus.CANCELLED && b.payment().isEmpty());
+        });
+
+        // ---------- Rooms, lifecycle ----------
+        c.put("L1", () -> {
+            Wiring w = sys("2026-03-01");
+            book(w, REG, 201, "2026-03-10", "2026-03-13");
+            return expectError(() -> book(w, REG, 201, "2026-03-12", "2026-03-14"),
+                    "RoomNotAvailableException");
+        });
+
+        c.put("L2", () -> {
+            Wiring w = sys("2026-03-01");
+            book(w, REG, 201, "2026-03-10", "2026-03-13");
+            book(w, REG, 201, "2026-03-13", "2026-03-15");
+            return new Outcome("Accepted", true);
+        });
+
+        c.put("L3", () -> expectError(
+                () -> book(sys("2026-03-01"), REG, 302, "2026-03-10", "2026-03-12"),
+                "RoomNotAvailableException"));
+
+        c.put("L4", () -> {
+            Wiring w = sys("2026-03-10");
+            Booking b = book(w, REG, 101, "2026-03-10", "2026-03-13");
+            return expectError(() -> w.bookingService.checkIn(b.id()),
+                    "InvalidStateTransitionException");
+        });
+
+        c.put("L5", () -> {
+            Wiring w = sys("2026-03-10");
+            Booking b = fullFlow(w);
+            RoomStatus room = b.room().status();
+            int tasks = w.housekeeping.listTasks().size();
+            int audit = w.audit.entries().size();
             return new Outcome(
-                    room + ", " + open + " task",
-                    room == RoomStatus.DIRTY && open == 1
-            );
+                    b.status() + ", " + room + ", " + tasks + " task, "
+                            + audit + " audit lines",
+                    b.status() == BookingStatus.CHECKED_OUT
+                            && room == RoomStatus.DIRTY && tasks == 1 && audit >= 4);
         });
 
-        c.put("A6", () -> {
-            Wiring w = testSystem();
-            UUID id = book(w, 101);
-            w.bookingService.pay(id);
-            w.history.execute(new CheckInCommand(w.bookingService, id));
+        c.put("L6", () -> {
+            Wiring w = sys("2026-03-10");
+            Booking b = fullFlow(w);
+            HousekeepingTask task = w.housekeeping.listTasks().get(0);
+            w.housekeeping.markClean(task.id());
+            boolean completed = w.housekeeping.listTasks().get(0).completed();
+            return new Outcome(b.room().status() + ", completed=" + completed,
+                    b.room().status() == RoomStatus.AVAILABLE && completed);
+        });
+
+        c.put("L7", () -> {
+            ByteArrayOutputStream log = new ByteArrayOutputStream();
+            Wiring w = sys("2026-03-01", new PrintStream(log));
+            Booking b = book(w, REG, 101, "2026-03-10", "2026-03-13");
+            w.bookingService.pay(b.id());
+            String text = log.toString().toUpperCase();
+            boolean email = text.contains("EMAIL");
+            boolean sms = text.contains("SMS");
+            return new Outcome("email=" + email + ", sms=" + sms, email && !sms);
+        });
+
+        c.put("L8", () -> expectError(() -> new Email("ahmad.mail.com"),
+                "ValidationException"));
+
+        // ---------- Undo / Redo ----------
+        c.put("U1", () -> {
+            Wiring w = sys("2026-03-10");
+            Booking b = fullFlow(w);
             w.history.undo();
-            BookingStatus s = status(w, id);
-            RoomStatus room = w.rooms.find(101).orElseThrow().status();
+            int tasks = w.housekeeping.listTasks().size();
             return new Outcome(
-                    s + " / " + room,
-                    s == BookingStatus.CONFIRMED && room == RoomStatus.AVAILABLE
-            );
+                    b.status() + ", " + b.room().status() + ", " + tasks + " tasks",
+                    b.status() == BookingStatus.CHECKED_IN
+                            && b.room().status() == RoomStatus.OCCUPIED && tasks == 0);
         });
 
-        c.put("A7", () -> {
-            Wiring w = testSystem();
-            UUID first = book(w, 101);
-            w.bookingService.pay(first);
-            w.history.execute(new CancelBookingCommand(w.bookingService, first));
-            book(w, 101);
-            return new Outcome("second booking accepted", true);
+        c.put("U2", () -> {
+            Wiring w = sys("2026-03-10");
+            Booking b = fullFlow(w);
+            w.history.undo();
+            w.history.redo();
+            int tasks = w.housekeeping.listTasks().size();
+            return new Outcome(
+                    b.status() + ", " + b.room().status() + ", " + tasks + " task",
+                    b.status() == BookingStatus.CHECKED_OUT
+                            && b.room().status() == RoomStatus.DIRTY && tasks == 1);
+        });
+
+        c.put("U3", () -> {
+            Wiring w = sys("2026-03-01");
+            Booking b = book(w, REG, 101, "2026-03-10", "2026-03-13");
+            w.bookingService.pay(b.id());
+            w.history.execute(new CancelBookingCommand(w.bookingService, b.id()));
+            try {
+                w.history.undo();
+                return new Outcome("undo was allowed", false);
+            } catch (InvalidStateTransitionException e) {
+                return new Outcome("Refused: " + e.getMessage(),
+                        b.status() == BookingStatus.CANCELLED);
+            }
         });
 
         return c;
     }
 
-    private static Wiring testSystem() {
-        RoomRepository rooms = new InMemoryRoomRepository();
-        rooms.save(new SingleRoomCreator().create(101, RoomStatus.AVAILABLE));
-        rooms.save(new SuiteRoomCreator().create(302, RoomStatus.MAINTENANCE));
+    // ---------- helpers for the checks ----------
 
-        PrintStream silent = new PrintStream(OutputStream.nullOutputStream());
-        return new Wiring(rooms, TEST_CLOCK, silent);
+    private static Wiring sys(String today) {
+        return sys(today, new PrintStream(OutputStream.nullOutputStream()));
     }
 
-    private static UUID book(Wiring w, int roomNumber) {
+    // A fresh system whose clock is fixed on "today".
+    private static Wiring sys(String today, PrintStream out) {
+        RoomRepository rooms = new InMemoryRoomRepository();
+        rooms.save(new SingleRoomCreator().create(101, RoomStatus.AVAILABLE));
+        rooms.save(new DoubleRoomCreator().create(201, RoomStatus.AVAILABLE));
+        rooms.save(new SuiteRoomCreator().create(301, RoomStatus.AVAILABLE));
+        rooms.save(new SuiteRoomCreator().create(302, RoomStatus.MAINTENANCE));
+
+        Clock clock = Clock.fixed(
+                LocalDate.parse(today).atStartOfDay(ZoneOffset.UTC).toInstant(),
+                ZoneOffset.UTC
+        );
+        return new Wiring(rooms, clock, out);
+    }
+
+    private static Booking book(
+            Wiring w,
+            MembershipLevel level,
+            int room,
+            String in,
+            String out,
+            ExtraKind... extras
+    ) {
         Guest guest = new Guest(
                 "Test Guest",
                 new Email("guest@example.com"),
                 Optional.empty(),
-                MembershipLevel.REGULAR
+                level
         );
         BookingBuilder builder = w.bookingService.newBuilder()
                 .guest(guest)
-                .room(w.rooms.find(roomNumber).orElseThrow())
-                .stay(new DateRange(DAY_1, DAY_4));
+                .room(w.rooms.find(room).orElseThrow())
+                .stay(new DateRange(LocalDate.parse(in), LocalDate.parse(out)));
+        for (ExtraKind e : extras) {
+            builder.extra(e);
+        }
 
         CreateBookingCommand command =
                 new CreateBookingCommand(w.bookingService, builder);
         w.history.execute(command);
-        return command.bookingId();
+        return w.bookings.find(command.bookingId()).orElseThrow();
+    }
+
+    // P3: GOLD, Suite, 8 nights from 1 July, airport pickup + late checkout
+    private static Booking p3(Wiring w) {
+        return book(w, MembershipLevel.GOLD, 301, "2026-07-01", "2026-07-09",
+                ExtraKind.AIRPORT_PICKUP, ExtraKind.LATE_CHECKOUT);
+    }
+
+    // P1 is booked, paid and cancelled on "today"; returns the refund.
+    private static String cancelP1On(String today) {
+        Wiring w = sys(today);
+        Booking b = book(w, MembershipLevel.REGULAR, 101,
+                "2026-03-10", "2026-03-13");
+        w.bookingService.pay(b.id());
+        w.history.execute(new CancelBookingCommand(w.bookingService, b.id()));
+        return refunded(b);
+    }
+
+    // book -> pay -> check in -> check out, on the check-in date
+    private static Booking fullFlow(Wiring w) {
+        Booking b = book(w, MembershipLevel.REGULAR, 101,
+                "2026-03-10", "2026-03-13");
+        w.bookingService.pay(b.id());
+        w.history.execute(new CheckInCommand(w.bookingService, b.id()));
+        w.history.execute(new CheckOutCommand(w.bookingService, b.id()));
+        return b;
+    }
+
+    private static String refunded(Booking b) {
+        return b.payment().map(p -> p.refunded().toString()).orElse("0.00");
+    }
+
+    private static Outcome is(String actual, String expected) {
+        return new Outcome(actual, actual.equals(expected));
     }
 
     private static Outcome expectError(Runnable action, String expected) {
@@ -446,7 +633,8 @@ public final class Main {
             return new Outcome("no error", false);
         } catch (RuntimeException e) {
             String actual = e.getClass().getSimpleName();
-            return new Outcome(actual, actual.equals(expected));
+            return new Outcome(actual + ": " + e.getMessage(),
+                    actual.equals(expected));
         }
     }
 

@@ -1,8 +1,6 @@
 
 package persistence;
 
-import domain.HousekeepingTask;
-
 import events.BookingEvent;
 import events.BookingEventType;
 import events.BookingListener;

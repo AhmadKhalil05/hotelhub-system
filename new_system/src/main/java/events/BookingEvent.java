@@ -1,5 +1,8 @@
 package events;
 
+import domain.BookingStatus;
+import domain.Guest;
+
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;

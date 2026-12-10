@@ -2,6 +2,9 @@
 package payment;
 
 import com.thirdparty.PayFastClient;
+import domain.Money;
+import domain.PaymentRecord;
+import errors.PaymentException;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -51,9 +54,7 @@ public class PayFastAdapter implements PaymentGateway {
                 "PF-" + bookingId,
                 this,
                 amount,
-                Money.ofFinal(BigDecimal.ZERO),
-                clock.instant(),
-                java.util.Optional.empty()
+                clock.instant()
         );
     }
 

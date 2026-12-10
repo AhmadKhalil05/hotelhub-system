@@ -5,7 +5,7 @@ import domain.ExtraKind;
 import domain.Guest;
 import domain.Money;
 import errors.ValidationException;
-import pricing.PricingService;
+import pricing.strategy.PricingService;
 import room.Room;
 
 import java.util.EnumSet;

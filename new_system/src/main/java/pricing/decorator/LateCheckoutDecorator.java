@@ -1,5 +1,8 @@
 package pricing.decorator;
 
+import domain.DateRange;
+import room.Room;
+
 import java.math.BigDecimal;
 
 public class LateCheckoutDecorator extends ExtraDecorator {

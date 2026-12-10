@@ -1,8 +1,13 @@
 
 package pricing.strategy;
 
+import domain.DateRange;
+import domain.ExtraKind;
+import domain.Guest;
+import domain.Money;
 import pricing.decorator.*;
 import pricing.strategy.pricepolicy.PricingPolicy;
+import room.Room;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -21,16 +26,19 @@ public class PricingService {
 
     private static final BigDecimal VAT = BigDecimal.valueOf(1.16);
 
-    public PricingService(PricingPolicy activePolicy) {
+    public PricingService(
+            PricingPolicy activePolicy,
+            PriceCalculator base,
+            Map<ExtraKind, UnaryOperator<PriceCalculator>> decorators
+    ) {
+        if (activePolicy == null || base == null || decorators == null) {
+            throw new IllegalArgumentException("Pricing dependencies cannot be null");
+        }
+
         this.activePolicy = activePolicy;
-
-        this.base = new RoomChargeCalculator();
-
+        this.base = base;
         this.decorators = new EnumMap<>(ExtraKind.class);
-
-        decorators.put(ExtraKind.EXTRA_BED, ExtraBedDecorator::new);
-        decorators.put(ExtraKind.AIRPORT_PICKUP, AirportPickupDecorator::new);
-        decorators.put(ExtraKind.LATE_CHECKOUT, LateCheckoutDecorator::new);
+        this.decorators.putAll(decorators);
     }
 
     public Money quote(Guest guest, Room room, DateRange stay,

@@ -1,5 +1,8 @@
 package pricing.strategy.pricepolicy;
 
+import domain.DateRange;
+import domain.Guest;
+
 import java.math.BigDecimal;
 
 public class RamadanOfferPolicy implements PricingPolicy {

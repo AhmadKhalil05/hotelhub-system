@@ -1,5 +1,8 @@
 package payment;
 
+import domain.Money;
+import domain.PaymentRecord;
+
 import java.util.UUID;
 
 public interface PaymentGateway {

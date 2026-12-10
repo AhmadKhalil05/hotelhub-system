@@ -14,8 +14,8 @@ import payment.PaymentGateway;
 import persistence.BookingRepository;
 import persistence.HousekeepingRepository;
 import persistence.RoomRepository;
-import pricing.PricingService;
-import pricing.RefundPolicy;
+import pricing.strategy.PricingService;
+import pricing.strategy.refundpolicy.RefundPolicy;
 
 import java.time.Clock;
 import java.time.LocalDate;

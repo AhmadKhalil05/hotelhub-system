@@ -1,4 +1,7 @@
 package pricing.strategy.pricepolicy;
+import domain.DateRange;
+import domain.Guest;
+
 import java.math.BigDecimal;
 
 

@@ -2,6 +2,9 @@
 package payment;
 
 import com.thirdparty.GlobalPayGateway;
+import domain.Money;
+import domain.PaymentRecord;
+import errors.PaymentException;
 
 import java.time.Clock;
 import java.util.UUID;
@@ -40,9 +43,7 @@ public class GlobalPayAdapter implements PaymentGateway {
                     reference,
                     this,
                     amount,
-                    Money.ofFinal(java.math.BigDecimal.ZERO),
-                    clock.instant(),
-                    java.util.Optional.empty()
+                    clock.instant()
             );
 
         } catch (GlobalPayGateway.GlobalPayException e) {
